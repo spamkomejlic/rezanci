@@ -37,6 +37,8 @@ function render() {
     link.append(info, el('span', PILL[b.state], t('bags.state.' + b.state)));
     const row = document.createElement('li');
     row.append(link);
+    // The photos of the bag, to look at. Each moderator can open them, also for a bag that a different moderator has open.
+    if (b.photos) row.append(Object.assign(el('a', 'chip', t('mod.photos.title')), { href: `/mod/photos?label=${b.label}` }));
     return row;
   }));
 }

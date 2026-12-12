@@ -121,6 +121,7 @@ export const TEXT = {
 
     'photos.title': 'Photos of the bag',
     'photos.lead': 'Tap a photo to see it large, then approve or reject it.',
+    'photos.readonly': 'View only. The moderator who has this bag open decides its photos.',
     'photos.none': 'No photo of this bag is in the archive yet.',
     'photos.all': 'All',
     'photos.open': 'Not checked',
@@ -143,7 +144,7 @@ export const TEXT = {
     'photos.approveall.done': 'Approved: {n}.',
 
     'bags.link': 'Bag overview',
-    'bags.lead': 'Tap a bag to open it on the moderator screen.',
+    'bags.lead': 'Tap a bag to open it on the moderator screen. "Photos" shows the photos of a bag, to look at only.',
     'bags.none': 'No bag in this location. Make labels first.',
     'bags.all': 'All',
     'bags.new': 'Not opened',
@@ -332,6 +333,7 @@ export const TEXT = {
 
     'photos.title': 'Fotografije iz vreće',
     'photos.lead': 'Dodirni fotografiju da je vidiš uvećanu, pa je odobri ili odbij.',
+    'photos.readonly': 'Samo pregled. Odluke o fotografijama donosi moderator kod koga je vreća otvorena.',
     'photos.none': 'Nijedna fotografija iz ove vreće još nije u arhivi.',
     'photos.all': 'Sve',
     'photos.open': 'Neproverene',
@@ -354,7 +356,7 @@ export const TEXT = {
     'photos.approveall.done': 'Odobreno: {n}.',
 
     'bags.link': 'Pregled vreća',
-    'bags.lead': 'Dodirni vreću da je otvoriš na ekranu moderatora.',
+    'bags.lead': 'Dodirni vreću da je otvoriš na ekranu moderatora. „Fotografije“ prikazuje fotografije iz vreće, samo za pregled.',
     'bags.none': 'Nema vreća na ovoj lokaciji. Prvo napravi oznake.',
     'bags.all': 'Sve',
     'bags.new': 'Neotvorene',

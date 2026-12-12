@@ -111,6 +111,27 @@ const openSession = (db, moderator) => db.prepare(
    FROM sessions s JOIN bags b ON b.id = s.bag_id WHERE s.moderator = ? AND s.closed_at IS NULL`).bind(moderator).first();
 const mustHaveOpen = async (db, moderator) => (await openSession(db, moderator)) ?? refuse(409, 'no_bag');
 
+// Bag whose photos a moderator reads. With no label: the open bag of this moderator. With a label: each bag that exists,
+// to look at only. "mine" is false for a bag that this moderator does not have open. Such a look goes into the event
+// record (who, which bag, when), one line per hour. The decision endpoint does not use this: it needs the own open bag.
+// ponytail: each Worker instance keeps its own time of the last line, so a new instance writes one more line.
+const viewed = new Map();   // "moderator label" -> time of the last "view" line of this instance
+async function bagToView(db, moderator, label, now) {
+  const own = await openSession(db, moderator);
+  if (label === null) return own ? { ...own, mine: true } : refuse(409, 'no_bag');
+  const bag = parseLabel(label);
+  if (!bag) refuse(400, 'label');
+  if (own && own.bag_id === bag.bag && own.location_code === bag.location) return { ...own, mine: true };
+  if (!await db.prepare('SELECT 1 FROM bags WHERE id = ? AND location_code = ?').bind(bag.bag, bag.location).first()) refuse(404, 'bag_unknown');
+  const key = `${moderator} ${label}`, at = Date.parse(now);
+  if (!(at - viewed.get(key) < 3_600_000)) {
+    viewed.set(key, at);
+    // A line that the database refuses stops the answer: no look without its record.
+    await event(db, now, null, moderator, 'view', { bag: label }).run().catch(e => { viewed.delete(key); throw e; });
+  }
+  return { bag_id: bag.bag, location_code: bag.location, mine: false };
+}
+
 // Phones of one session. The counters come from the enrollment row: the database keeps them (migration 0002).
 // "silent" is the number of full minutes since the last report of the phone.
 const phonesOf = async (db, session, now) => (await db.prepare(
@@ -329,21 +350,24 @@ export const routes = {
   // A photo that reached the archive in two sessions shows one time, with the values of its newest record:
   // a photo that came again has no decision, so the moderator decides it again. "at" is the time of this list:
   // "approve all" covers only the photos up to it.
-  'GET /api/mod/photos': async ({ db, moderator, now }) => {
-    const s = await mustHaveOpen(db, moderator.email);
+  // With "label" the list is of that bag, for each moderator, to look at only: "mine" tells the screen if this
+  // moderator has the bag open and can decide its photos.
+  'GET /api/mod/photos': async ({ db, url, moderator, now }) => {
+    const s = await bagToView(db, moderator.email, url.searchParams.get('label'), now);
     // ponytail: all photos of the bag in one read. Page the read if a bag passes about 2000 photos.
     const photos = (await db.prepare(
       `SELECT i.sha256 AS sha, e.operator_name AS name, MAX(i.verified_at) AS at, i.bytes, i.width, i.height, i.flagged, i.review
        FROM images i JOIN enrollments e ON e.token_hash = i.token_hash
        WHERE i.session_id IN (SELECT id FROM sessions WHERE bag_id = ?) AND i.state = 'verified'
        GROUP BY i.sha256 ORDER BY at DESC, sha`).bind(s.bag_id).all()).results;
-    return { label: bagLabel(s.location_code, s.bag_id), at: now, photos };
+    return { label: bagLabel(s.location_code, s.bag_id), mine: s.mine, at: now, photos };
   },
 
-  // One photo of the open bag of this moderator: the small copy from the phone (size=preview) or the stored file (size=full).
+  // One photo of the open bag of this moderator, or of the bag that "label" names: the small copy from the phone
+  // (size=preview) or the stored file (size=full).
   // The image records of the bag decide which file a moderator can read. A photo of a different bag gives "not found".
-  'GET /api/mod/photo': async ({ db, env, url, moderator }) => {
-    const s = await mustHaveOpen(db, moderator.email);
+  'GET /api/mod/photo': async ({ db, env, url, moderator, now }) => {
+    const s = await bagToView(db, moderator.email, url.searchParams.get('label'), now);
     const sha = url.searchParams.get('sha') ?? '';
     const known = /^[0-9a-f]{64}$/.test(sha)
       && await db.prepare('SELECT 1 FROM images WHERE sha256 = ?2 AND session_id IN (SELECT id FROM sessions WHERE bag_id = ?1) LIMIT 1')
@@ -362,8 +386,12 @@ export const routes = {
   // no decision and no flag ({ all: true, until }). A flagged photo always needs its own decision.
   // A rejected photo stays in the archive. The decision is in the image record, the event record and the manifest.
   // It covers the photos of each session of the open bag, so the moderator can decide a photo from before a reopen.
+  // The screen names the bag whose photos it shows ("label"). If that is not the open bag of this moderator, the
+  // decision is refused: a screen that shows a different bag cannot decide photos of the open bag.
   'POST /api/mod/photo/review': async ({ db, body, moderator, now }) => {
     const s = await mustHaveOpen(db, moderator.email);
+    const label = bagLabel(s.location_code, s.bag_id);
+    if (body.label !== undefined && body.label !== label) refuse(409, 'wrong_bag', { bag: label });
     const set = `UPDATE images SET review = ?1, reviewed_by = ?2, reviewed_at = ?3
                  WHERE state = 'verified' AND session_id IN (SELECT id FROM sessions WHERE bag_id = ?4)`;
     if (body.all === true) {

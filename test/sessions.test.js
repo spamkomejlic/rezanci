@@ -21,7 +21,8 @@ after(() => dispose());
 const ana = { email: 'ana@example.com' }, bo = { email: 'bo@example.com' };
 const stamp = (offsetMs = 0) => new Date(Date.now() + offsetMs).toISOString();
 // A moderator endpoint, called the way worker.js calls it after the login check.
-const mod = async (route, moderator, body = {}, now = stamp()) => routes[route]({ db, env, moderator, body, now });
+const mod = async (route, moderator, body = {}, now = stamp()) =>
+  routes[route]({ db, env, moderator, body, now, url: new URL('https://rezanci.net' + route.split(' ')[1]) });
 // A public or operator endpoint, through the full Worker. A body that is not bytes goes as JSON.
 const call = (method, path, { body, cookie } = {}) => {
   const data = body instanceof Uint8Array ? body : body && new TextEncoder().encode(JSON.stringify(body));
@@ -245,8 +246,13 @@ test('photo check: a moderator sees and decides the photos of the open bag, a fl
   const send = (cookie, bag, f, more = {}) => call('PUT',
     `/api/op/photo?${new URLSearchParams({ sha: f.sha, bag, w: 8160, h: 6120, ...more })}`, { body: f.bytes, cookie });
   const small = (cookie, bag, sha, bytes) => call('PUT', `/api/op/preview?${new URLSearchParams({ sha, bag })}`, { body: bytes, cookie });
-  const photo = (moderator, sha, size) => routes['GET /api/mod/photo'](
-    { db, env, moderator, url: new URL(`https://rezanci.net/api/mod/photo?sha=${sha}&size=${size}`) });
+  const photo = (moderator, sha, size, label) => routes['GET /api/mod/photo'](
+    { db, env, moderator, now: stamp(), url: new URL(`https://rezanci.net/api/mod/photo?sha=${sha}&size=${size}${label ? '&label=' + label : ''}`) });
+  // The photos of a bag that the address names, the way the bag overview opens them.
+  const look = (moderator, label, now = stamp()) => routes['GET /api/mod/photos'](
+    { db, moderator, now, url: new URL('https://rezanci.net/api/mod/photos?label=' + label) });
+  const views = async () => (await db.prepare("SELECT actor, session_id, detail FROM events WHERE type = 'view' ORDER BY id").all()).results
+    .map(e => [e.actor, e.session_id, JSON.parse(e.detail).bag]);
   const bytesOf = async answer => Buffer.from(await answer.arrayBuffer()).toString('hex');
   const review = (moderator, body) => mod('POST /api/mod/photo/review', moderator, body);
   const counts = async moderator => (await mod('GET /api/mod/session', moderator)).session.phones.map(p => [p.approved, p.rejected, p.flags_open]);
@@ -293,13 +299,38 @@ test('photo check: a moderator sees and decides the photos of the open bag, a fl
   await refused(photo(eve, foreign.sha, 'full'), 404);
   await refused(photo(eve, '../' + one.sha, 'full'), 404);
 
+  // With the label of a bag, each moderator can look at its photos. "mine" is true only for the own open bag.
+  const nobody = { email: 'nobody@example.com' };
+  const seen = await look(fay, bagA);
+  assert.deepEqual([seen.label, seen.mine, seen.photos.map(p => p.sha).sort()], [bagA, false, [one.sha, two.sha, kept.sha].sort()]);
+  assert.deepEqual([(await look(eve, bagA)).mine, (await look(fay, bagB)).mine, (await look(nobody, bagA)).mine], [true, true, false]);
+  assert.equal(await bytesOf(await photo(fay, one.sha, 'full', bagA)), Buffer.from(one.bytes).toString('hex'));
+  assert.equal(await bytesOf(await photo(fay, one.sha, 'preview', bagA)), Buffer.from(copy.bytes).toString('hex'));
+  await refused(photo(fay, foreign.sha, 'full', bagA), 404);     // a photo of a different bag than the label names
+  await refused(photo(fay, one.sha, 'full', bagB), 404);
+  await refused(look(fay, 'L03-B000001'), 400);
+  await refused(look(fay, bagLabel('L03', 'B999999')), 404);     // a label that nobody printed
+  await refused(look(fay, bagLabel('L01', bagA.slice(4, 11))), 404);   // the bag is not in this location
+  await refused(photo(fay, one.sha, 'full', bagLabel('L01', bagA.slice(4, 11))), 404);
+  // The event record has one line per moderator and bag for a look at a bag that is not the own open bag.
+  assert.deepEqual(await views(), [['fay@example.com', null, bagA], ['nobody@example.com', null, bagA]]);
+  await look(fay, bagA, stamp(3_600_001));                       // one hour later: a new line
+  assert.deepEqual((await views()).at(-1), ['fay@example.com', null, bagA]);
+  assert.equal((await views()).length, 3);
+
   // Decisions. A flagged photo with no decision blocks the close, and "approve all" does not cover it.
   assert.deepEqual(await counts(eve), [[0, 0, 1]]);
   assert.deepEqual((await mod('GET /api/mod/session', eve)).session.blockers.at(-1), { kind: 'review', name: 'Nina', count: 1 });
   await refused(review(eve, { sha: one.sha, decision: 'fine' }), 400);
   await refused(review(eve, { sha: foreign.sha, decision: 'approved' }), 404);
   await refused(review(eve, { all: true }), 400);
-  assert.deepEqual(await review(eve, { sha: one.sha, decision: 'approved' }), { reviewed: 1, review: 'approved' });
+  // A moderator who only looks at a bag cannot decide its photos. A decision that names a bag goes only to the own open bag.
+  await refused(review(fay, { sha: one.sha, decision: 'approved' }), 404);
+  await refused(review(fay, { sha: one.sha, decision: 'approved', label: bagA }), 409);
+  await refused(review(fay, { all: true, until: stamp(), label: bagA }), 409);
+  await refused(review(nobody, { sha: one.sha, decision: 'approved', label: bagA }), 409);
+  assert.deepEqual((await look(fay, bagA)).photos.map(p => p.review), [null, null, null]);
+  assert.deepEqual(await review(eve, { sha: one.sha, decision: 'approved', label: bagA }), { reviewed: 1, review: 'approved' });
   assert.deepEqual(await review(eve, { all: true, until: stamp(-60_000) }), { reviewed: 0 });   // a list from before the photos
   assert.deepEqual(await review(eve, { all: true, until: list.at }), { reviewed: 1 });
   assert.deepEqual(await counts(eve), [[2, 0, 1]]);
@@ -326,6 +357,12 @@ test('photo check: a moderator sees and decides the photos of the open bag, a fl
   // After the close there is no open bag: no list, no file, no decision.
   await refused(photo(eve, one.sha, 'full'), 409);
   await refused(review(eve, { sha: one.sha, decision: 'approved' }), 409);
+  // The photos of the closed bag stay open to look at, with the label, and the look is in the event record.
+  const closed = await look(eve, bagA);
+  assert.deepEqual([closed.mine, closed.photos.length], [false, 3]);
+  assert.equal(await bytesOf(await photo(eve, one.sha, 'full', bagA)), Buffer.from(one.bytes).toString('hex'));
+  assert.deepEqual((await views()).at(-1), ['eve@example.com', null, bagA]);
+  assert.equal((await views()).length, 4);
 
   // The bag opens again: the photos from before are on the check screen, with their decisions, and a decision can change.
   const sessionA2 = (await mod('POST /api/mod/session', eve, { label: bagA, material: 'torn', reason: 'Check the photos again' })).id;
@@ -358,6 +395,8 @@ test('the Worker refuses requests with no login, from a different site, or with 
   const send = (path, init) => worker.fetch(new Request('https://rezanci.net' + path, init), env);
   assert.equal((await send('/api/mod/session')).status, 401);
   assert.equal((await send('/api/mod/nothing-here')).status, 401);       // login check comes before "not found"
+  assert.equal((await send('/api/mod/photos?label=L03-B000001-X')).status, 401);
+  assert.equal((await send(`/api/mod/photo?label=L03-B000001-X&size=full&sha=${'0'.repeat(64)}`)).status, 401);
   assert.equal((await send('/api/op/session')).status, 401);
   assert.equal((await send('/api/enroll', { method: 'POST', headers: { 'Sec-Fetch-Site': 'cross-site', 'Content-Length': '2' }, body: '{}' })).status, 403);
   assert.equal((await send('/api/enroll', { method: 'POST', headers: { 'Content-Length': '5000' }, body: 'x'.repeat(5000) })).status, 413);

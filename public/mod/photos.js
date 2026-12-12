@@ -1,9 +1,15 @@
-// Moderator page with the photos of the open bag: a grid of small copies, a large view, approve and reject.
-// Cloudflare Access guards this path. The API gives a moderator only the photos of the bag that this moderator has open.
+// Moderator page with the photos of one bag: a grid of small copies, a large view, approve and reject.
+// With no bag in the address it shows the open bag of this moderator. The bag overview opens it with "?label=" for
+// each bag: the page then only shows the photos, if this moderator does not have that bag open.
+// Cloudflare Access guards this path. The API takes a decision only for the bag that this moderator has open.
 import { $, api, boot, t, say, errorText } from '/ui.js';
 
 boot();
 const status = $('status');
+const bag = new URLSearchParams(location.search).get('label');   // bag to look at. Null: the open bag of this moderator.
+const query = values => new URLSearchParams({ ...(bag && { label: bag }), ...values });
+let label = '';            // label of the bag whose photos the page shows. Each decision names it.
+let mine = true;           // this moderator has the bag open. If not, the page shows the photos and takes no decision.
 let photos = [];           // photos of the open bag in the archive, newest first, as the server gave them
 let listed = '';           // server time of that list: "approve all" covers only the photos up to it
 let changes = 0;           // decisions sent from this page. A list that the server made before a decision is not used.
@@ -22,7 +28,7 @@ const PILL = { approved: 'pill good', rejected: 'pill bad', flagged: 'pill warn'
 const plain = p => !p.review && !p.flagged;   // "approve all" covers these photos
 const find = sha => photos.find(p => p.sha === sha);
 const el = (tag, className, text = '') => Object.assign(document.createElement(tag), { className, textContent: text });
-const address = (p, size) => `/api/mod/photo?sha=${p.sha}&size=${size}`;
+const address = (p, size) => `/api/mod/photo?${query({ sha: p.sha, size })}`;
 const caption = p => `${p.name} · ${new Date(p.at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
 
 // True if the call failed. Shows the reason. A login that ended sends the moderator to the login.
@@ -57,7 +63,7 @@ function render() {
     count.setAttribute('aria-pressed', String(count.dataset.show === filter));
   }
   $('none').hidden = photos.length > 0;
-  $('approve-all').hidden = !photos.some(plain);
+  $('approve-all').hidden = !mine || !photos.some(plain);
   for (const p of photos) {
     if (!tiles.has(p.sha)) tiles.set(p.sha, tile(p));
     setMark(tiles.get(p.sha).lastChild, p);
@@ -100,6 +106,7 @@ function view() {
   $('view-full').href = address(p, 'full');
   $('view-prev').disabled = at <= 0;
   $('view-next').disabled = at >= walk.length - 1;
+  $('view-approve').hidden = $('view-reject').hidden = !mine;
   $('view-approve').disabled = $('view-reject').disabled = busy || !loaded;
 }
 
@@ -128,10 +135,10 @@ function step(by) {
 
 async function decide(decision) {
   const sha = current;
-  if (!sha || busy || !loaded) return;
+  if (!sha || busy || !loaded || !mine) return;
   busy = true;
   view();
-  const r = await api('POST', '/api/mod/photo/review', { sha, decision });
+  const r = await api('POST', '/api/mod/photo/review', { sha, decision, label });
   busy = false;
   const p = find(sha);
   if (!failed(r) && p) {
@@ -150,18 +157,20 @@ async function decide(decision) {
 
 async function load() {
   const before = changes;
-  const r = await api('GET', '/api/mod/photos');
+  const r = await api('GET', `/api/mod/photos?${query()}`);
   if (before !== changes) return;                                // a decision went out in the meantime: this list is old
   if (r.status === 0) return say(status, errorText(r), 'bad');   // no network: the page stays as it is
-  if (!r.ok) {                                                   // no open bag, or the login ended
+  if (!r.ok) {                                                   // no open bag, no such bag, or the login ended
     $('work').hidden = true;
     current = null;
     view();
     return failed(r);
   }
   if (status.classList.contains('bad')) say(status, '');
-  ({ at: listed, photos } = r.data);
-  $('label').textContent = r.data.label;
+  ({ at: listed, photos, label, mine = true } = r.data);
+  $('label').textContent = label;
+  $('lead').hidden = !mine;
+  $('readonly').hidden = mine;
   $('work').hidden = false;
   render();
 }
@@ -169,7 +178,7 @@ async function load() {
 for (const count of document.querySelectorAll('#filter button')) count.onclick = () => { filter = count.dataset.show; render(); };
 $('approve-all').onclick = async () => {
   if (!confirm(t('photos.approveall.ask', { n: photos.filter(plain).length }))) return;
-  const r = await api('POST', '/api/mod/photo/review', { all: true, until: listed });
+  const r = await api('POST', '/api/mod/photo/review', { all: true, until: listed, label });
   if (failed(r)) return;
   changes++;
   await load();
@@ -189,6 +198,9 @@ addEventListener('keydown', event => {
   if (event.key === 'ArrowRight') step(1);
 });
 
+if (bag) $('back').href = '/mod/bags';   // the page came from the bag overview
 await load();
-setInterval(() => { if (!document.hidden) load(); }, 15000);   // new photos of the phones show in the grid
+// New photos of the phones show in the grid. A page that only shows a bag does not poll:
+// it reads the list again when it comes back to the front.
+setInterval(() => { if (mine && !document.hidden) load(); }, 15000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) load(); });

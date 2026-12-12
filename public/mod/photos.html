@@ -13,7 +13,7 @@
 <div class="app wide">
   <header class="top">
     <a class="brand" href="/mod/"><span class="brand-mark"></span>rezanci</a>
-    <a class="chip" href="/mod/" data-t="lab.back">Back</a>
+    <a id="back" class="chip" href="/mod/" data-t="lab.back">Back</a>
     <button id="lang" class="chip" type="button"></button>
   </header>
   <main class="stack">
@@ -34,7 +34,8 @@
       </section>
 
       <section class="card">
-        <p class="muted small" data-t="photos.lead">Tap a photo to see it large, then approve or reject it.</p>
+        <p id="lead" class="muted small" data-t="photos.lead">Tap a photo to see it large, then approve or reject it.</p>
+        <p id="readonly" class="muted small" data-t="photos.readonly" hidden>View only. The moderator who has this bag open decides its photos.</p>
         <p id="none" class="muted" data-t="photos.none" hidden>No photo of this bag is in the archive yet.</p>
         <div id="grid" class="grid"></div>
       </section>
