@@ -114,8 +114,12 @@ const mustHaveOpen = async (db, moderator) => (await openSession(db, moderator))
 // Bag whose photos a moderator reads. With no label: the open bag of this moderator. With a label: each bag that exists,
 // to look at only. "mine" is false for a bag that this moderator does not have open. Such a look goes into the event
 // record (who, which bag, when), one line per hour. The decision endpoint does not use this: it needs the own open bag.
-// ponytail: each Worker instance keeps its own time of the last line, so a new instance writes one more line.
-const viewed = new Map();   // "moderator label" -> time of the last "view" line of this instance
+// A screen loads many photos at the same time, and many Worker instances answer. Each instance keeps the time of
+// its last try, so it asks the database one time per hour. The database writes the line only if it has none of the
+// last hour.
+// ponytail: the database looks at the newest 300 lines only (no index on this table). More than 300 lines in one
+// hour can give a second line. Add an index on (type, actor, at) if that matters.
+const viewed = new Map();   // "moderator label" -> time of the last try of this instance
 async function bagToView(db, moderator, label, now) {
   const own = await openSession(db, moderator);
   if (label === null) return own ? { ...own, mine: true } : refuse(409, 'no_bag');
@@ -126,8 +130,13 @@ async function bagToView(db, moderator, label, now) {
   const key = `${moderator} ${label}`, at = Date.parse(now);
   if (!(at - viewed.get(key) < 3_600_000)) {
     viewed.set(key, at);
-    // A line that the database refuses stops the answer: no look without its record.
-    await event(db, now, null, moderator, 'view', { bag: label }).run().catch(e => { viewed.delete(key); throw e; });
+    // A write that the database refuses stops the answer: no look without its record.
+    await db.prepare(
+      `INSERT INTO events (at, session_id, actor, type, detail) SELECT ?1, NULL, ?2, 'view', ?3
+       WHERE NOT EXISTS (SELECT 1 FROM events WHERE id > (SELECT MAX(id) FROM events) - 300
+                           AND type = 'view' AND actor = ?2 AND detail = ?3 AND at > ?4)`)
+      .bind(now, moderator, JSON.stringify({ bag: label }), new Date(at - 3_600_000).toISOString()).run()
+      .catch(e => { viewed.delete(key); throw e; });
   }
   return { bag_id: bag.bag, location_code: bag.location, mine: false };
 }

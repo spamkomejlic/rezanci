@@ -314,6 +314,11 @@ test('photo check: a moderator sees and decides the photos of the open bag, a fl
   await refused(photo(fay, one.sha, 'full', bagLabel('L01', bagA.slice(4, 11))), 404);
   // The event record has one line per moderator and bag for a look at a bag that is not the own open bag.
   assert.deepEqual(await views(), [['fay@example.com', null, bagA], ['nobody@example.com', null, bagA]]);
+  // A second Worker instance knows nothing of the first one: the database keeps the line count at one per hour.
+  const { routes: cold } = await import('../src/api.js?second-instance');
+  for (const sha of [one.sha, two.sha, kept.sha]) await cold['GET /api/mod/photo'](
+    { db, env, moderator: fay, now: stamp(), url: new URL(`https://rezanci.net/api/mod/photo?sha=${sha}&size=full&label=${bagA}`) });
+  assert.equal((await views()).length, 2);
   await look(fay, bagA, stamp(3_600_001));                       // one hour later: a new line
   assert.deepEqual((await views()).at(-1), ['fay@example.com', null, bagA]);
   assert.equal((await views()).length, 3);
